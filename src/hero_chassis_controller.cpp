@@ -28,9 +28,9 @@ bool HeroChassisController::init(hardware_interface::EffortJointInterface *effor
     //初始化PID
 
     fl_pid_.init(ros::NodeHandle(controller_nh, "fl_pid"));//fl_pid
-    fr_pid_.init(ros::NodeHandle(controller_nh, "fl_pid"));//fr_pid
-    bl_pid_.init(ros::NodeHandle(controller_nh, "fl_pid"));//bl_pid
-    br_pid_.init(ros::NodeHandle(controller_nh, "fl_pid"));//br_pid
+    fr_pid_.init(ros::NodeHandle(controller_nh, "fr_pid"));//fr_pid
+    bl_pid_.init(ros::NodeHandle(controller_nh, "bl_pid"));//bl_pid
+    br_pid_.init(ros::NodeHandle(controller_nh, "br_pid"));//br_pid
 
     //底盘参数
     controller_nh.param("wheel_base",wheel_base_,0.4);//前后轴距
@@ -109,7 +109,7 @@ void HeroChassisController::dynReconfCallback(hero_chassis_controller::global_mo
     global_frame_mode_ = config.global_frame_mode;
 }
 
-void HeroChassisController::odom_tf(const ros::Time &time, const ros::Duration &period)
+void HeroChassisController::odomTf(const ros::Time &time, const ros::Duration &period)
 {
     //正运动学解算
 
@@ -398,7 +398,7 @@ void HeroChassisController::update(const ros::Time &time, const ros::Duration &p
         //      joints_[i].getVelocity());
     }
     //正运动学解算+odom发布
-    odom_tf(time,period);
+    odomTf(time,period);
 }
 
 

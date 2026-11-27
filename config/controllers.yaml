@@ -1,24 +1,24 @@
-controller:
+controllers:
   hero_chassis_controller:
     type: hero_chassis_controller/HeroChassisController
     fl_pid:
-      p: 7.0
-      i: 2.1
+      p: 0.0
+      i: 0.0
       d: 0.0
       i_clamp: 1.0
     fr_pid:
-      p: 7.0
-      i: 2.1
+      p: 0.0
+      i: 0.0
       d: 0.0
       i_clamp: 1.0
     bl_pid:
-      p: 7.0
-      i: 2.1
+      p: 0.0
+      i: 0.0
       d: 0.0
       i_clamp: 1.0
     br_pid:
-      p: 7.0
-      i: 2.1
+      p: 0.0
+      i: 0.0
       d: 0.0
       i_clamp: 1.0
     odom_frame: odom
@@ -41,6 +41,6 @@ controller:
     # 底盘最大功率
     max_Power: 1000.0
 
-  joint_state_controller:
-    type: joint_state_controller/JointStateController
-    publish_rate: 50
+#  joint_state_controller:
+#    type: joint_state_controller/JointStateController
+#    publish_rate: 50

@@ -116,7 +116,7 @@ namespace hero_chassis_controller {
         //速度订阅回调函数
         void cmdVelCallback(const geometry_msgs::Twist &msg);
         //base_link到odom里程计发布函数
-        void odom_tf(const ros::Time &time, const ros::Duration &period);
+        void odomTf(const ros::Time &time, const ros::Duration &period);
         //动态参数回调函数
         void dynReconfCallback(hero_chassis_controller::global_modeConfig &config,uint32_t level);
         //加速度限制

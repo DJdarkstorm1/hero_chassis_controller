@@ -21,6 +21,7 @@ find_package(catkin REQUIRED COMPONENTS
         dynamic_reconfigure
         urdf
         joint_limits_interface
+        control_toolbox
 )
 
 ## System dependencies are found with CMake's conventions
