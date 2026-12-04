@@ -98,6 +98,12 @@ void HeroChassisController::starting(const ros::Time& time)
     w_z_smoothed_ = 0.0;
     //重置PID
     for (auto& pid : pids_) pid->reset();
+    //TODO：电机调试1(可能由于误差一直累积)
+    filtered_power_ = 0.0;
+    scale_k_ = 1.0;
+    out_Power_ = in_Power_ = 0.0;
+    commanded_efforts_.assign(4, 0.0);
+    commands_.assign(4, 0.0);
 }
 
 void HeroChassisController::imuCallback(const sensor_msgs::ImuConstPtr &msg) {
@@ -379,14 +385,16 @@ void HeroChassisController::update(const ros::Time &time, const ros::Duration &p
         const double error = commands_[i] - joints_[i].getVelocity();
         double commanded_effort = pids_[i]->computeCommand(error, period);
         //死区
-        if (std::abs(commands_[i]) < 1e-4 && std::abs(joints_[i].getVelocity()) < 0.5) {//
+        if (std::abs(joints_[i].getVelocity()) < 0.15) {
             pids_[i]->reset();
-            commanded_effort = 0.0;
+            if (std::abs(commands_[i]) < 1e-4) {
+                commanded_effort = 0.0;
+            }
         }
         commanded_efforts_[i] = commanded_effort;
     }
 
-
+    //功率控制
     powerLimit();
     //发布命令
     for (int i = 0; i < joints_.size(); i++)
