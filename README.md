@@ -27,6 +27,8 @@ This is research code, expect that it changes often and any fitness for a partic
 - forward_command_controller
 - hardware_interface
 - pluginlib
+- std_msgs
+- control_toolbox
 
 #### Building
 
@@ -40,6 +42,7 @@ using
 	catkin build
 
 ## Usage
+### simulation
 
 Run the simulation and controller with:
 
@@ -50,8 +53,14 @@ Use this to simulate motion control for robots：
 ```
 roslaunch hero_chassis_controller teleop_key_hero.launch
 ```
+### hardware
+Run the hardware motor with:
 
+```
+roslaunch hero_chassis_controller hw.launch
+```
 
+set `export ROBOT_TYPE=hero` before or you can edit the hw.launch file with hard coding.
 
 ## Config files
 
@@ -59,11 +68,13 @@ Config file config
 
 * **controllers.yaml**  Params of hero_chassis_controller and joint_state_controller.
 * **config.rviz** config for rviz used in hero_chassis_controller.launch
+* **hero_hw.yaml** set parameters to drive real motor, refer to [hw_config_template:rm_hw](https://github.com/rm-controls/rm_control/blob/master/rm_hw/config/hw_config_template.yaml)
 
 ## Launch files
 
 * **hero_chassis_controller:** Hero chassis only simulation and simple chassis controller
 * **teleop_key_hero.launch:** A keyboard controller specially designed for hero_chassis_controller
+* **hw.launch:**launch rm_hw node to connect with real hardware motor. 
 
 ## Bugs & Feature Requests
 
