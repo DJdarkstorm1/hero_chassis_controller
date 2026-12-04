@@ -7,8 +7,7 @@
 
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.h>
-#include <urdf/model.h>
-#include <joint_limits_interface/joint_limits_urdf.h>
+
 
 namespace hero_chassis_controller {
 bool HeroChassisController::init(hardware_interface::EffortJointInterface *effort_joint_interface,
@@ -27,10 +26,11 @@ bool HeroChassisController::init(hardware_interface::EffortJointInterface *effor
     joints_ = {front_left_joint_,front_right_joint_,back_left_joint_,back_right_joint_};
 
     //初始化PID
-    fl_pid_.init(ros::NodeHandle(controller_nh, "fl_pid"));
-    fr_pid_.init(ros::NodeHandle(controller_nh, "fr_pid"));
-    bl_pid_.init(ros::NodeHandle(controller_nh, "bl_pid"));
-    br_pid_.init(ros::NodeHandle(controller_nh, "br_pid"));
+
+    fl_pid_.init(ros::NodeHandle(controller_nh, "fl_pid"));//fl_pid
+    fr_pid_.init(ros::NodeHandle(controller_nh, "fr_pid"));//fr_pid
+    bl_pid_.init(ros::NodeHandle(controller_nh, "bl_pid"));//bl_pid
+    br_pid_.init(ros::NodeHandle(controller_nh, "br_pid"));//br_pid
 
     //底盘参数
     controller_nh.param("wheel_base",wheel_base_,0.4);//前后轴距
@@ -68,6 +68,20 @@ bool HeroChassisController::init(hardware_interface::EffortJointInterface *effor
     dyn_server_->setCallback(
       boost::bind(&HeroChassisController::dynReconfCallback, this, _1, _2));
 
+    //底盘功率控制
+    controller_nh.param("max_Power",max_Power_,100.0);//前后轴距
+    commanded_efforts_.assign(4, 0.0);
+    power_pub_ = controller_nh.advertise<hero_chassis_controller::power_msgs>("power",10);
+
+
+    //IMU
+    std::string imu_topic;
+    controller_nh.param<std::string>("imu_topic", imu_topic, "/imu/data");
+    imu_sub_ = controller_nh.subscribe(imu_topic, 1, &HeroChassisController::imuCallback, this);
+    // 3. 初始化实时缓冲区 (可选：设置一个默认值)
+    imu_rt_buffer_.writeFromNonRT(sensor_msgs::Imu());
+
+
     return true;
 }
 
@@ -84,6 +98,16 @@ void HeroChassisController::starting(const ros::Time& time)
     w_z_smoothed_ = 0.0;
     //重置PID
     for (auto& pid : pids_) pid->reset();
+    //TODO：电机调试1(可能由于误差一直累积)
+    filtered_power_ = 0.0;
+    scale_k_ = 1.0;
+    out_Power_ = in_Power_ = 0.0;
+    commanded_efforts_.assign(4, 0.0);
+    commands_.assign(4, 0.0);
+}
+
+void HeroChassisController::imuCallback(const sensor_msgs::ImuConstPtr &msg) {
+    imu_rt_buffer_.writeFromNonRT(*msg);
 }
 
 void HeroChassisController::dynReconfCallback(hero_chassis_controller::global_modeConfig &config,uint32_t level)
@@ -91,7 +115,7 @@ void HeroChassisController::dynReconfCallback(hero_chassis_controller::global_mo
     global_frame_mode_ = config.global_frame_mode;
 }
 
-void HeroChassisController::odom_tf(const ros::Time &time, const ros::Duration &period)
+void HeroChassisController::odomTf(const ros::Time &time, const ros::Duration &period)
 {
     //正运动学解算
 
@@ -101,7 +125,7 @@ void HeroChassisController::odom_tf(const ros::Time &time, const ros::Duration &
 
     double v_x = ( w_[0]+w_[1]+w_[2]+w_[3])*wheel_radius_/4;
     double v_y = (-w_[0]+w_[1]+w_[2]-w_[3])*wheel_radius_/4;
-    double w_z = (-w_[0]+w_[1]-w_[2]+w_[3])*wheel_radius_/(4*(wheel_base_+wheel_track_));
+    double w_z = (-w_[0]+w_[1]-w_[2]+w_[3])*wheel_radius_/(4*(wheel_base_+wheel_track_)/2);
 
     double dt = period.toSec();
     double delta_x = (v_x * cos(th_) - v_y * sin(th_)) * dt;
@@ -139,8 +163,8 @@ void HeroChassisController::odom_tf(const ros::Time &time, const ros::Duration &
     v_x_smoothed_ = alpha_ * v_x + (1.0 - alpha_) * v_x_smoothed_;
     v_y_smoothed_ = alpha_ * v_y + (1.0 - alpha_) * v_y_smoothed_;
     w_z_smoothed_ = alpha_ * w_z + (1.0 - alpha_) * w_z_smoothed_;
-    odom.twist.twist.linear.x  = v_x_smoothed_;
-    odom.twist.twist.linear.y  = v_y_smoothed_;
+    odom.twist.twist.linear.x  = v_x_smoothed_;//v_x;
+    odom.twist.twist.linear.y  = v_y_smoothed_;//v_y;
     odom.twist.twist.angular.z = w_z_smoothed_;//w_z;
 
     // 发布消息
@@ -219,7 +243,7 @@ void HeroChassisController::applyVelocityLimits(geometry_msgs::Twist& cmd,const 
     if (linear_inc_mag > 1e-9 && std::abs(wz_inc)>1e-9)
     {
         const double MA = std::hypot(linear_inc_mag,std::abs(wz_inc));
-        const double MB = std::hypot(max_linear_inc,std::abs(wz_inc));
+        const double MB = std::hypot(max_linear_inc,std::abs(max_wz_inc));
         const double Av = linear_inc_mag/MA;
         const double Aw = std::abs(wz_inc)/MA;
         const double Bv = max_linear_inc/MB;
@@ -257,6 +281,69 @@ void HeroChassisController::applyVelocityLimits(geometry_msgs::Twist& cmd,const 
 
 }
 
+void HeroChassisController::powerLimit()
+{
+    //ROS_INFO("power limit");
+    double k1 = 0.01;//发热铜损系数
+    double k2 = 0.01;//铁损系数
+
+    out_Power_ = 0.0;
+    double totol_cmd_torque = 0.0;
+    double totol_w = 0.0;
+    for (int i=0; i<commanded_efforts_.size(); i++) {
+        out_Power_ += std::abs(commanded_efforts_[i] * joints_[i].getVelocity());
+        totol_cmd_torque += commanded_efforts_[i]/19 * commanded_efforts_[i]/19;
+        totol_w += joints_[i].getVelocity()*19 *joints_[i].getVelocity()*19;
+    }
+    //ROS_INFO("joint_vel:[%.2f, %.2f, %.2f, %.2f]",joints_[0].getVelocity(),joints_[1].getVelocity(),joints_[2].getVelocity(),joints_[3].getVelocity());
+
+    //ROS_INFO("cmd_tau:[%.2f, %.2f, %.2f, %.2f]",commanded_efforts_[0],commanded_efforts_[1],commanded_efforts_[2],commanded_efforts_[3]);
+    in_Power_ = out_Power_ + k1 * totol_cmd_torque + k2 * totol_w;
+
+    power_msg_.ori_power = in_Power_;//原始功率
+
+    double alpha = 0.2; // 滤波系数
+    filtered_power_ = alpha * in_Power_ + (1.0 - alpha) * filtered_power_;
+    if (in_Power_ > max_Power_) {
+        double A = k1 * totol_cmd_torque;
+        double B = out_Power_;
+        double C = k2 * totol_w - max_Power_;
+
+        // 计算判别式 Δ = B^2 - 4AC
+        double delta = B * B - 4.0 * A * C;
+
+        // 防止分母为 0 (A 为 0 说明所有力矩指令为 0)，且保证根号下非负
+        if (std::abs(A) > 1e-6 && delta >= 0.0) {
+            scale_k_ = (-B + std::sqrt(delta)) / (2.0 * A);
+
+            // 防止浮点数误差导致 k 大于 1 或小于 0
+            if (scale_k_ > 1.0) scale_k_ = 1.0;
+            if (scale_k_ < 0.0) scale_k_ = 0.0;
+        } else {
+            // 如果无解，直接切断动力
+            scale_k_ = 0.0;
+        }
+
+        for (double & commanded_effort : commanded_efforts_) {
+            commanded_effort *= scale_k_;
+        }
+    }
+
+    out_Power_ = 0.0;
+    totol_cmd_torque = 0.0;
+    totol_w = 0.0;
+    for (int i=0; i<commanded_efforts_.size(); i++) {
+        out_Power_ += std::abs(commanded_efforts_[i] * joints_[i].getVelocity());
+        totol_cmd_torque += commanded_efforts_[i]/19 * commanded_efforts_[i]/19;
+        totol_w += joints_[i].getVelocity()*19 *joints_[i].getVelocity()*19;
+    }
+    in_Power_ = out_Power_ + k1 * totol_cmd_torque + k2 * totol_w;
+
+    power_msg_.limited_power = in_Power_;//限制功率
+    power_msg_.max_power = max_Power_;//最大功率
+    power_pub_.publish(power_msg_);
+}
+
 void HeroChassisController::update(const ros::Time &time, const ros::Duration &period) {
     if (joints_.empty()) return;
 
@@ -264,19 +351,27 @@ void HeroChassisController::update(const ros::Time &time, const ros::Duration &p
     geometry_msgs::Twist cmd = *raw_cmd_buffer_.readFromRT();
     applyVelocityLimits(cmd, period);
 
+    //imu
+    sensor_msgs::Imu *imu_ptr = imu_rt_buffer_.readFromRT();
+    if (imu_ptr) {
+        current_imu_data_ = *imu_ptr; // 拷贝到本地，避免在后续计算中被回调线程修改
+    }
+    //ROS_INFO_STREAM_THROTTLE(1.0, "IMU angular velocity Z: " << current_imu_data_.angular_velocity.z);
+
+
     //逆运动学解算:车速->轮速
     double vel_x = cmd.linear.x;
     double vel_y = cmd.linear.y;
     double vel_rad  = cmd.angular.z;
 
-    double fl_vel = (vel_x - vel_y -(wheel_base_+wheel_track_)*vel_rad)/wheel_radius_;
-    double fr_vel = (vel_x + vel_y +(wheel_base_+wheel_track_)*vel_rad)/wheel_radius_;
-    double bl_vel = (vel_x + vel_y -(wheel_base_+wheel_track_)*vel_rad)/wheel_radius_;
-    double br_vel = (vel_x - vel_y +(wheel_base_+wheel_track_)*vel_rad)/wheel_radius_;
+    double fl_vel = (vel_x - vel_y -(wheel_base_+wheel_track_)/2*vel_rad)/wheel_radius_;
+    double fr_vel = (vel_x + vel_y +(wheel_base_+wheel_track_)/2*vel_rad)/wheel_radius_;
+    double bl_vel = (vel_x + vel_y -(wheel_base_+wheel_track_)/2*vel_rad)/wheel_radius_;
+    double br_vel = (vel_x - vel_y +(wheel_base_+wheel_track_)/2*vel_rad)/wheel_radius_;
 
-    //ROS_INFO("轮距：%f,轴距：%f,轮半径：%f",wheel_track_,wheel_base_,wheel_radius_);
-    ROS_INFO("cmd_vel: linear:[%f, %f], angular:%f", vel_x, vel_y, vel_rad);
-    ROS_INFO("fl:%f, fr:%f, bl:%f, br:%f",fl_vel*wheel_radius_,fr_vel*wheel_radius_,bl_vel*wheel_radius_,br_vel*wheel_radius_);
+    // ROS_INFO("轮距：%f,轴距：%f,轮半径：%f",wheel_track_,wheel_base_,wheel_radius_);
+    // ROS_INFO("cmd_vel: linear:[%f, %f], angular:%f", vel_x, vel_y, vel_rad);
+    // ROS_INFO("fl:%f, fr:%f, bl:%f, br:%f",fl_vel*wheel_radius_,fr_vel*wheel_radius_,bl_vel*wheel_radius_,br_vel*wheel_radius_);
 
 
     commands_[0]= fl_vel;//转动关节为角速度，要换算为线速度
@@ -285,29 +380,33 @@ void HeroChassisController::update(const ros::Time &time, const ros::Duration &p
     commands_[3]= br_vel;//转动关节为角速度，要换算为线速度
 
     //PID
-    std::vector<double> commanded_efforts;
     for (int i = 0; i < joints_.size(); i++)
     {
         const double error = commands_[i] - joints_[i].getVelocity();
         double commanded_effort = pids_[i]->computeCommand(error, period);
-        if (std::abs(commands_[i]) < 1e-4 && std::abs(joints_[i].getVelocity()) < 0.5) {
+        //死区
+        if (std::abs(joints_[i].getVelocity()) < 0.15) {
             pids_[i]->reset();
-            commanded_effort = 0.0;
+            if (std::abs(commands_[i]) < 1e-4) {
+                commanded_effort = 0.0;
+            }
         }
-        commanded_efforts.push_back(commanded_effort);
+        commanded_efforts_[i] = commanded_effort;
     }
 
+    //功率控制
+    powerLimit();
     //发布命令
     for (int i = 0; i < joints_.size(); i++)
     {
-        joints_[i].setCommand(commanded_efforts[i]);
+        joints_[i].setCommand(commanded_efforts_[i]);
         // ROS_INFO("关节：%s cmd=%f effort=%f vel=%f ",joints_[i].getName().c_str(),
         //      joints_[i].getCommand(),
         //      joints_[i].getEffort(),
         //      joints_[i].getVelocity());
     }
     //正运动学解算+odom发布
-    odom_tf(time,period);
+    odomTf(time,period);
 }
 
 
